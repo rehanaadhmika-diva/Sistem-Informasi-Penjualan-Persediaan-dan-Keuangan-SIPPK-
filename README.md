@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # SIPPK Frontend (Next.js)
 
 Frontend Sistem Informasi Penjualan, Persediaan, dan Keuangan (SIPPK) untuk Toko Sari Bunga.
@@ -41,3 +42,7 @@ Font dimuat dari Google Fonts, jadi perlu koneksi internet; tanpa itu tampil den
 - Login saat ini hanya pengecekan akun demo. Autentikasi, hash kata sandi, dan basis data MySQL tetap dikerjakan di backend PHP.
 - Untuk menghubungkan ke backend, ganti fungsi di `store.tsx` (login, tambahProduk, simpanTransaksi, dst.) dengan pemanggilan `fetch` ke API PHP; komponen halaman tidak perlu banyak berubah.
 - Ekspor PDF memakai dialog cetak browser (Simpan sebagai PDF); ekspor Excel menghasilkan file CSV.
+=======
+# Sistem-Informasi-Penjualan-Persediaan-dan-Keuangan-SIPPK-
+Sistem Kasir Berbasis Web dengan Fitur Pencatatan Transaksi, Manajemen Stok, dan Laporan Keuangan  
+>>>>>>> origin/main
