@@ -116,7 +116,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
           </div>
           {perms.canSwitchDataMode && (
             <button type="button" className="btn-mode" onClick={() => setModeModal(true)}>
-              {dataMode === "demo" ? "Mode Demo" : "Produksi (MySQL)"} · Atur
+              {dataMode === "demo" ? "Mode Demo" : "Produksi (Supabase)"} · Atur
             </button>
           )}
           <button type="button" onClick={handleLogout} disabled={busyLogout}>
@@ -128,7 +128,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
       <div className="content">
         <header className="topbar">
           <span className={`pill-mode ${dataMode === "demo" ? "demo" : "prod"}`}>
-            {dataMode === "demo" ? "MODE DEMO" : "PRODUKSI · MYSQL"}
+            {dataMode === "demo" ? "MODE DEMO" : "PRODUKSI · SUPABASE"}
           </span>
           <span className="pill-open">
             <i className="dot" /> TOKO BUKA
@@ -231,7 +231,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
       {modeModal && perms.canSwitchDataMode && (
         <Modal title="Pengaturan Sumber Data" onClose={() => !busyMode && setModeModal(false)}>
           <p className="muted" style={{ marginBottom: 14 }}>
-            Data simulasi (Mode Demo di browser) terpisah sepenuhnya dari Data Produksi (database MySQL via API PHP).
+            Data simulasi (Mode Demo di browser) terpisah sepenuhnya dari Data Produksi (database Supabase).
           </p>
           <div className="stack" style={{ gap: 10 }}>
             <button
@@ -241,8 +241,8 @@ export default function AppLayout({ children }: { children: ReactNode }) {
               onClick={() => switchMode("produksi")}
             >
               <div>
-                <b>Mode Produksi (MySQL · sippk_db)</b>
-                <small>Mengambil dan menyimpan seluruh transaksi, produk, stok, serta laporan ke server PHP + MySQL.</small>
+                <b>Mode Produksi (Supabase)</b>
+                <small>Mengambil dan menyimpan seluruh transaksi, produk, stok, serta laporan ke PostgreSQL Supabase.</small>
               </div>
               {dataMode === "produksi" && <span className="badge">Aktif</span>}
             </button>

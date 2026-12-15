@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, ReactNode, useCallback, useContext, useEffect, useRef, useState } from "react";
-import { apiClient, clearAuthToken, getAuthToken, isRemoteApiEnabled, setAuthToken } from "./api";
+import { apiClient, isRemoteApiEnabled } from "./api";
 import { getPermissions } from "./auth";
 import { localDateInput, nextTrxId } from "./format";
 import { AKUN_DEMO, SEED_PRODUK, buatMutasiContoh, buatTransaksiContoh } from "./seed";
@@ -144,7 +144,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const handleUnauthorized = useCallback(() => {
-    clearAuthToken();
+    apiClient.logout().catch(() => undefined);
     setUser(null);
     setProduk([]);
     setTransaksi([]);
@@ -169,7 +169,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
 
     if (!pRes.ok || !tRes.ok || !mRes.ok) {
-      const errMsg = pRes.error || tRes.error || mRes.error || "Gagal memuat data dari server.";
+      const errMsg = pRes.error || tRes.error || mRes.error || "Gagal memuat data dari Supabase.";
       setDataError(errMsg);
       setLoadingData(false);
       return;
@@ -216,28 +216,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      const token = getAuthToken();
-      if (!token) {
-        setUser(null);
-        setProduk([]);
-        setTransaksi([]);
-        setMutasiStok([]);
-        setReady(true);
-        return;
-      }
-
       const meRes = await apiClient.me();
       if (cancelled) return;
       if (!meRes.ok || !meRes.data) {
-        clearAuthToken();
         setUser(null);
         setProduk([]);
         setTransaksi([]);
         setMutasiStok([]);
         setReady(true);
-        if (meRes.status === 401) {
-          notify("warn", "Sesi login sudah kedaluwarsa. Silakan masuk kembali.");
-        }
         return;
       }
 
@@ -250,7 +236,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [loadProductionData, notify]);
+  }, [loadProductionData]);
 
   useEffect(() => {
     if (!ready) return;
@@ -270,13 +256,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
       if (targetMode === "produksi") {
         if (!isRemoteApiEnabled()) {
-          return "API backend belum dikonfigurasi (NEXT_PUBLIC_API_BASE_URL kosong).";
+          return "Konfigurasi Supabase belum lengkap (NEXT_PUBLIC_SUPABASE_URL / ANON_KEY).";
         }
         const res = await apiClient.login(email, password);
         if (!res.ok || !res.data) {
           return res.error ?? "Email atau kata sandi salah.";
         }
-        setAuthToken(res.data.token);
         writeDemoUser(null);
         setDataModeState("produksi");
         setUser(res.data.user);
@@ -307,8 +292,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(async () => {
     const mode = stateRef.current.dataMode;
     if (mode === "produksi") {
-      await apiClient.logout().catch(() => undefined);
-      clearAuthToken();
+      await apiClient.logout();
     } else {
       writeDemoUser(null);
     }
@@ -348,7 +332,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           return { ok: false, error: res.error ?? "Gagal menambah produk." };
         }
         await loadProductionData();
-        notify("ok", `Produk "${res.data.nama}" berhasil disimpan ke database.`);
+        notify("ok", `Produk "${res.data.nama}" berhasil disimpan ke Supabase.`);
         return { ok: true, data: res.data };
       }
 
@@ -509,7 +493,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           return { ok: false, error: res.error ?? "Gagal mencatat stok masuk." };
         }
         await loadProductionData();
-        notify("ok", `Stok masuk ${target.nama} (+${jumlah}) tersimpan ke database.`);
+        notify("ok", `Stok masuk ${target.nama} (+${jumlah}) tersimpan ke Supabase.`);
         return { ok: true };
       }
 
@@ -575,7 +559,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         if (stokBaru <= target.stokMin) {
           notify("warn", `Stok keluar dicatat. Perhatian: stok ${target.nama} menipis (${stokBaru} unit).`);
         } else {
-          notify("ok", `Stok keluar ${target.nama} (-${jumlah}) tersimpan ke database.`);
+          notify("ok", `Stok keluar ${target.nama} (-${jumlah}) tersimpan ke Supabase.`);
         }
         return { ok: true };
       }
@@ -638,7 +622,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
         const savedTrx = res.data;
         await loadProductionData();
-        notify("ok", `Transaksi ${savedTrx.id} berhasil disimpan ke database.`);
+        notify("ok", `Transaksi ${savedTrx.id} berhasil disimpan ke Supabase.`);
         return { ok: true, trx: savedTrx };
       }
 
@@ -833,7 +817,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
       if (mode === "produksi") {
         if (!isRemoteApiEnabled()) {
-          const msg = "NEXT_PUBLIC_API_BASE_URL belum dikonfigurasi untuk Mode Produksi.";
+          const msg = "Konfigurasi Supabase belum tersedia untuk Mode Produksi.";
           notify("error", msg);
           return { ok: false, error: msg };
         }
@@ -845,26 +829,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         setMutasiStok([]);
         setDataError(null);
 
-        const token = getAuthToken();
-        if (!token) {
-          setUser(null);
-          notify("info", "Beralih ke Mode Produksi. Silakan masuk dengan akun MySQL Anda.");
-          return { ok: true };
-        }
         const meRes = await apiClient.me();
         if (!meRes.ok || !meRes.data) {
-          clearAuthToken();
           setUser(null);
-          notify("info", "Beralih ke Mode Produksi. Silakan masuk dengan akun MySQL Anda.");
+          notify("info", "Beralih ke Mode Produksi (Supabase). Silakan masuk dengan akun Supabase Auth Anda.");
           return { ok: true };
         }
         setUser(meRes.data);
         await loadProductionData();
-        notify("info", "Beralih ke Mode Data Nyata (MySQL Produksi).");
+        notify("info", "Beralih ke Mode Data Nyata (Supabase).");
         return { ok: true };
       }
 
-      // Beralih ke Mode Demo: isolasi penuh dari data MySQL Produksi
       const snap = readDemoSnapshot();
       setDataModeState("demo");
       if (activeUser) writeDemoUser(activeUser);
@@ -872,7 +848,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setTransaksi(snap.transaksi);
       setMutasiStok(snap.mutasiStok);
       setDataError(null);
-      notify("info", "Beralih ke Mode Demo (data simulasi terpisah dari data nyata).");
+      notify("info", "Beralih ke Mode Demo (data simulasi terpisah dari data Supabase).");
       return { ok: true };
     },
     [loadProductionData, notify]

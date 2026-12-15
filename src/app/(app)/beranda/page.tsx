@@ -89,8 +89,8 @@ export default function BerandaPage() {
           <span>
             Anda sedang melihat <b>Mode Demo</b> (data simulasi).{" "}
             {perms.canSwitchDataMode
-              ? "Beralih ke Mode Produksi (MySQL) melalui panel kiri/atas untuk menggunakan data toko sebenarnya."
-              : "Hubungi Pemilik jika ingin beralih ke Mode Produksi (MySQL)."}
+              ? "Beralih ke Mode Produksi (Supabase) melalui panel kiri/atas untuk menggunakan data toko sebenarnya."
+              : "Hubungi Pemilik jika ingin beralih ke Mode Produksi (Supabase)."}
           </span>
         </div>
       )}

@@ -1,37 +1,7 @@
-import { MutasiStok, Produk, Transaksi, User } from "./types";
+import { getSupabaseClient, isSupabaseConfigured } from "./supabase";
+import { Jenis, MutasiStok, Peran, Produk, TipeMutasiStok, Transaksi, User } from "./types";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL?.replace(/\/$/, "") ?? "";
-const TOKEN_KEY = "sippk-token-v2";
-
-export const isRemoteApiEnabled = () => API_BASE.length > 0;
-export const getApiBaseUrl = () => API_BASE;
-
-export function getAuthToken(): string | null {
-  if (typeof window === "undefined") return null;
-  try {
-    return localStorage.getItem(TOKEN_KEY);
-  } catch {
-    return null;
-  }
-}
-
-export function setAuthToken(token: string) {
-  if (typeof window === "undefined") return;
-  try {
-    localStorage.setItem(TOKEN_KEY, token);
-  } catch {
-    /* abaikan jika storage diblokir */
-  }
-}
-
-export function clearAuthToken() {
-  if (typeof window === "undefined") return;
-  try {
-    localStorage.removeItem(TOKEN_KEY);
-  } catch {
-    /* abaikan */
-  }
-}
+export const isRemoteApiEnabled = () => isSupabaseConfigured();
 
 export interface ApiEnvelope<T> {
   ok: boolean;
@@ -40,111 +10,378 @@ export interface ApiEnvelope<T> {
   error?: string;
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<ApiEnvelope<T>> {
-  if (!API_BASE) {
-    return { ok: false, status: 0, error: "NEXT_PUBLIC_API_BASE_URL belum dikonfigurasi." };
-  }
-  const token = getAuthToken();
-  try {
-    const res = await fetch(`${API_BASE}${path}`, {
-      ...init,
-      headers: {
-        "Content-Type": "application/json",
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        ...(init?.headers ?? {}),
-      },
-    });
-    const body = (await res.json().catch(() => ({}))) as ApiEnvelope<T>;
-    if (!res.ok || !body.ok) {
-      return {
-        ok: false,
-        status: res.status,
-        error: body.error ?? `Kesalahan server (${res.status}).`,
-      };
-    }
-    return { ok: true, status: res.status, data: body.data };
-  } catch {
+interface SupabaseErrLike {
+  message?: string;
+  code?: string;
+  status?: number;
+}
+
+function mapSupabaseError<T>(err: SupabaseErrLike | null | undefined, fallback: string): ApiEnvelope<T> {
+  const msg = err?.message ?? fallback;
+  const code = err?.code ?? "";
+
+  if (
+    msg.includes("Failed to fetch") ||
+    msg.includes("NetworkError") ||
+    msg.includes("fetch failed")
+  ) {
     return {
       ok: false,
       status: 0,
-      error: "Tidak dapat terhubung ke server API PHP. Pastikan backend berjalan di " + API_BASE,
+      error: "Tidak dapat terhubung ke server Supabase. Periksa koneksi internet Anda.",
     };
   }
+
+  if (
+    code === "PGRST205" ||
+    code === "PGRST202" ||
+    msg.includes("Could not find the table") ||
+    msg.includes("Could not find the function")
+  ) {
+    return {
+      ok: false,
+      status: 500,
+      error: "Skema tabel/fungsi Supabase belum tersedia. Jalankan file supabase/schema.sql di Supabase SQL Editor.",
+    };
+  }
+
+  if (
+    err?.status === 401 ||
+    code === "42501" && msg.toLowerCase().includes("sesi") ||
+    msg.toLowerCase().includes("jwt") ||
+    msg.toLowerCase().includes("not authenticated") ||
+    msg.toLowerCase().includes("sesi tidak valid")
+  ) {
+    return {
+      ok: false,
+      status: 401,
+      error: msg,
+    };
+  }
+
+  if (code === "42501" || err?.status === 403) {
+    return {
+      ok: false,
+      status: 403,
+      error: msg,
+    };
+  }
+
+  return {
+    ok: false,
+    status: err?.status ?? 400,
+    error: msg || fallback,
+  };
 }
 
 export const apiClient = {
-  login: (email: string, password: string) =>
-    request<{ user: User; token: string }>("/auth.php?action=login", {
-      method: "POST",
-      body: JSON.stringify({ email, password }),
-    }),
+  async login(email: string, password: string): Promise<ApiEnvelope<{ user: User; token: string }>> {
+    const sb = getSupabaseClient();
+    if (!sb) return { ok: false, status: 0, error: "Konfigurasi Supabase belum tersedia." };
 
-  me: () => request<User>("/auth.php?action=me"),
+    try {
+      const { data, error } = await sb.auth.signInWithPassword({
+        email: email.trim(),
+        password,
+      });
 
-  logout: () =>
-    request<{ loggedOut: boolean }>("/auth.php?action=logout", {
-      method: "POST",
-    }),
+      if (error || !data.user || !data.session) {
+        const raw = error?.message ?? "";
+        if (raw.toLowerCase().includes("invalid login credentials")) {
+          return { ok: false, status: 401, error: "Email atau kata sandi salah." };
+        }
+        if (raw.toLowerCase().includes("email not confirmed")) {
+          return { ok: false, status: 401, error: "Email belum dikonfirmasi di Supabase Auth." };
+        }
+        return mapSupabaseError(error, "Gagal masuk ke Supabase.");
+      }
 
-  getProduk: () => request<Produk[]>("/produk.php"),
+      const { data: profile, error: profErr } = await sb
+        .from("profiles")
+        .select("nama, email, peran, aktif")
+        .eq("id", data.user.id)
+        .maybeSingle();
 
-  createProduk: (payload: Omit<Produk, "id">) =>
-    request<Produk>("/produk.php", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
+      if (profErr) {
+        await sb.auth.signOut().catch(() => undefined);
+        return mapSupabaseError(profErr, "Gagal membaca profil pengguna.");
+      }
 
-  updateProduk: (payload: Produk & { catatanStok?: string }) =>
-    request<Produk>("/produk.php", {
-      method: "PUT",
-      body: JSON.stringify(payload),
-    }),
+      if (!profile || !profile.aktif) {
+        await sb.auth.signOut().catch(() => undefined);
+        return {
+          ok: false,
+          status: 401,
+          error: "Profil akun tidak ditemukan atau tidak aktif di tabel profiles.",
+        };
+      }
 
-  deleteProduk: (id: number) =>
-    request<{ deleted: number }>(`/produk.php?id=${encodeURIComponent(String(id))}`, {
-      method: "DELETE",
-    }),
+      return {
+        ok: true,
+        status: 200,
+        data: {
+          user: {
+            email: String(profile.email),
+            nama: String(profile.nama),
+            peran: profile.peran as Peran,
+          },
+          token: data.session.access_token,
+        },
+      };
+    } catch {
+      return mapSupabaseError({ message: "Failed to fetch" }, "Gagal menghubungi Supabase.");
+    }
+  },
 
-  getMutasiStok: () => request<MutasiStok[]>("/stok.php"),
+  async me(): Promise<ApiEnvelope<User>> {
+    const sb = getSupabaseClient();
+    if (!sb) return { ok: false, status: 0, error: "Konfigurasi Supabase belum tersedia." };
 
-  catatMutasiStok: (payload: {
+    try {
+      const { data: sessionData } = await sb.auth.getSession();
+      if (!sessionData.session) {
+        return { ok: false, status: 401, error: "Belum login." };
+      }
+
+      const { data: userData, error: userErr } = await sb.auth.getUser();
+      if (userErr || !userData.user) {
+        await sb.auth.signOut().catch(() => undefined);
+        return { ok: false, status: 401, error: "Sesi tidak valid atau kedaluwarsa." };
+      }
+
+      const { data: profile, error: profErr } = await sb
+        .from("profiles")
+        .select("nama, email, peran, aktif")
+        .eq("id", userData.user.id)
+        .maybeSingle();
+
+      if (profErr) {
+        return mapSupabaseError(profErr, "Gagal memverifikasi profil pengguna.");
+      }
+
+      if (!profile || !profile.aktif) {
+        await sb.auth.signOut().catch(() => undefined);
+        return { ok: false, status: 401, error: "Akun tidak aktif atau belum terdaftar di tabel profiles." };
+      }
+
+      return {
+        ok: true,
+        status: 200,
+        data: {
+          email: String(profile.email),
+          nama: String(profile.nama),
+          peran: profile.peran as Peran,
+        },
+      };
+    } catch {
+      return mapSupabaseError({ message: "Failed to fetch" }, "Gagal memeriksa sesi.");
+    }
+  },
+
+  async logout(): Promise<ApiEnvelope<{ loggedOut: boolean }>> {
+    const sb = getSupabaseClient();
+    if (sb) {
+      await sb.auth.signOut().catch(() => undefined);
+    }
+    return { ok: true, status: 200, data: { loggedOut: true } };
+  },
+
+  async getProduk(): Promise<ApiEnvelope<Produk[]>> {
+    const sb = getSupabaseClient();
+    if (!sb) return { ok: false, status: 0, error: "Konfigurasi Supabase belum tersedia." };
+
+    const { data, error } = await sb
+      .from("produk")
+      .select("id, nama, jenis, harga_beli, harga_jual, stok, stok_min")
+      .eq("aktif", true)
+      .order("id", { ascending: true });
+
+    if (error) return mapSupabaseError(error, "Gagal mengambil daftar produk.");
+
+    const list: Produk[] = (data ?? []).map((r) => ({
+      id: Number(r.id),
+      nama: String(r.nama),
+      jenis: r.jenis as Jenis,
+      hargaBeli: Number(r.harga_beli),
+      hargaJual: Number(r.harga_jual),
+      stok: Number(r.stok),
+      stokMin: Number(r.stok_min),
+    }));
+
+    return { ok: true, status: 200, data: list };
+  },
+
+  async createProduk(payload: Omit<Produk, "id">): Promise<ApiEnvelope<Produk>> {
+    const sb = getSupabaseClient();
+    if (!sb) return { ok: false, status: 0, error: "Konfigurasi Supabase belum tersedia." };
+
+    const { data, error } = await sb.rpc("rpc_create_produk", {
+      p_nama: payload.nama,
+      p_jenis: payload.jenis,
+      p_harga_beli: payload.hargaBeli,
+      p_harga_jual: payload.hargaJual,
+      p_stok: payload.stok,
+      p_stok_min: payload.stokMin,
+    });
+
+    if (error) return mapSupabaseError(error, "Gagal menambah produk.");
+    return { ok: true, status: 201, data: data as Produk };
+  },
+
+  async updateProduk(payload: Produk & { catatanStok?: string }): Promise<ApiEnvelope<Produk>> {
+    const sb = getSupabaseClient();
+    if (!sb) return { ok: false, status: 0, error: "Konfigurasi Supabase belum tersedia." };
+
+    const { data, error } = await sb.rpc("rpc_update_produk", {
+      p_id: payload.id,
+      p_nama: payload.nama,
+      p_jenis: payload.jenis,
+      p_harga_beli: payload.hargaBeli,
+      p_harga_jual: payload.hargaJual,
+      p_stok: payload.stok,
+      p_stok_min: payload.stokMin,
+      p_catatan_stok: payload.catatanStok ?? null,
+    });
+
+    if (error) return mapSupabaseError(error, "Gagal memperbarui produk.");
+    return { ok: true, status: 200, data: data as Produk };
+  },
+
+  async deleteProduk(id: number): Promise<ApiEnvelope<{ deleted: number }>> {
+    const sb = getSupabaseClient();
+    if (!sb) return { ok: false, status: 0, error: "Konfigurasi Supabase belum tersedia." };
+
+    const { data, error } = await sb.rpc("rpc_delete_produk", { p_id: id });
+    if (error) return mapSupabaseError(error, "Gagal menghapus produk.");
+    return { ok: true, status: 200, data: data as { deleted: number } };
+  },
+
+  async getMutasiStok(): Promise<ApiEnvelope<MutasiStok[]>> {
+    const sb = getSupabaseClient();
+    if (!sb) return { ok: false, status: 0, error: "Konfigurasi Supabase belum tersedia." };
+
+    const { data, error } = await sb
+      .from("mutasi_stok")
+      .select("id, produk_id, produk_nama, jenis, tipe, jumlah, stok_sebelum, stok_sesudah, tanggal, keterangan, oleh")
+      .order("tanggal", { ascending: false })
+      .order("id", { ascending: false })
+      .limit(300);
+
+    if (error) return mapSupabaseError(error, "Gagal mengambil riwayat mutasi stok.");
+
+    const list: MutasiStok[] = (data ?? []).map((r) => ({
+      id: `MUT-${r.id}`,
+      produkId: Number(r.produk_id ?? 0),
+      produkNama: String(r.produk_nama),
+      jenis: r.jenis as Jenis,
+      tipe: r.tipe as TipeMutasiStok,
+      jumlah: Number(r.jumlah),
+      stokSebelum: Number(r.stok_sebelum),
+      stokSesudah: Number(r.stok_sesudah),
+      tanggal: String(r.tanggal),
+      keterangan: String(r.keterangan),
+      oleh: String(r.oleh),
+    }));
+
+    return { ok: true, status: 200, data: list };
+  },
+
+  async catatMutasiStok(payload: {
     produkId: number;
     tipe: "masuk" | "keluar";
     jumlah: number;
     tanggal: string;
     keterangan: string;
-  }) =>
-    request<{ stokSesudah: number }>("/stok.php", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
+  }): Promise<ApiEnvelope<{ stokSesudah: number }>> {
+    const sb = getSupabaseClient();
+    if (!sb) return { ok: false, status: 0, error: "Konfigurasi Supabase belum tersedia." };
 
-  getTransaksi: () => request<Transaksi[]>("/transaksi.php"),
+    const { data, error } = await sb.rpc("rpc_catat_mutasi_stok", {
+      p_produk_id: payload.produkId,
+      p_tipe: payload.tipe,
+      p_jumlah: payload.jumlah,
+      p_tanggal: payload.tanggal,
+      p_keterangan: payload.keterangan,
+    });
 
-  simpanTransaksi: (payload: {
+    if (error) return mapSupabaseError(error, "Gagal mencatat mutasi stok.");
+    return { ok: true, status: 201, data: data as { stokSesudah: number } };
+  },
+
+  async getTransaksi(): Promise<ApiEnvelope<Transaksi[]>> {
+    const sb = getSupabaseClient();
+    if (!sb) return { ok: false, status: 0, error: "Konfigurasi Supabase belum tersedia." };
+
+    const { data, error } = await sb.rpc("rpc_get_transaksi");
+    if (error) return mapSupabaseError(error, "Gagal mengambil riwayat transaksi.");
+    return { ok: true, status: 200, data: (data ?? []) as Transaksi[] };
+  },
+
+  async simpanTransaksi(payload: {
     items: { produkId: number; qty: number }[];
     bayar: number;
     pelanggan: string;
-  }) =>
-    request<Transaksi>("/transaksi.php", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
+  }): Promise<ApiEnvelope<Transaksi>> {
+    const sb = getSupabaseClient();
+    if (!sb) return { ok: false, status: 0, error: "Konfigurasi Supabase belum tersedia." };
 
-  batalkanTransaksi: (id: string, alasan: string) =>
-    request<{
+    const { data, error } = await sb.rpc("rpc_simpan_transaksi", {
+      p_items: payload.items,
+      p_bayar: payload.bayar,
+      p_pelanggan: payload.pelanggan,
+    });
+
+    if (error) return mapSupabaseError(error, "Gagal menyimpan transaksi POS.");
+    return { ok: true, status: 201, data: data as Transaksi };
+  },
+
+  async batalkanTransaksi(
+    id: string,
+    alasan: string
+  ): Promise<
+    ApiEnvelope<{
       id: string;
       status: "Dibatalkan";
       dibatalkanOleh: string;
       waktuBatal: string | null;
       alasanBatal: string;
-    }>("/transaksi.php?action=batal", {
-      method: "POST",
-      body: JSON.stringify({ id, alasan }),
-    }),
+    }>
+  > {
+    const sb = getSupabaseClient();
+    if (!sb) return { ok: false, status: 0, error: "Konfigurasi Supabase belum tersedia." };
 
-  getLaporan: (dari: string, sampai: string) =>
-    request<{ transaksi: Transaksi[]; dibatalkanCount: number }>(
-      `/laporan.php?dari=${encodeURIComponent(dari)}&sampai=${encodeURIComponent(sampai)}`
-    ),
+    const { data, error } = await sb.rpc("rpc_batalkan_transaksi", {
+      p_id: id,
+      p_alasan: alasan,
+    });
+
+    if (error) return mapSupabaseError(error, "Gagal membatalkan transaksi.");
+    return {
+      ok: true,
+      status: 200,
+      data: data as {
+        id: string;
+        status: "Dibatalkan";
+        dibatalkanOleh: string;
+        waktuBatal: string | null;
+        alasanBatal: string;
+      },
+    };
+  },
+
+  async getLaporan(
+    dari: string,
+    sampai: string
+  ): Promise<ApiEnvelope<{ transaksi: Transaksi[]; dibatalkanCount: number }>> {
+    const sb = getSupabaseClient();
+    if (!sb) return { ok: false, status: 0, error: "Konfigurasi Supabase belum tersedia." };
+
+    const { data, error } = await sb.rpc("rpc_get_laporan", {
+      p_dari: dari,
+      p_sampai: sampai,
+    });
+
+    if (error) return mapSupabaseError(error, "Gagal mengambil laporan.");
+    return { ok: true, status: 200, data: data as { transaksi: Transaksi[]; dibatalkanCount: number } };
+  },
 };

@@ -79,7 +79,7 @@ export default function LoginPage() {
                 setError(null);
               }}
             >
-              Produksi (MySQL)
+              Produksi (Supabase)
             </button>
             <button
               type="button"
@@ -181,8 +181,8 @@ export default function LoginPage() {
             </div>
           ) : (
             <div className="hint">
-              Mode Produksi terhubung ke server API PHP &amp; database MySQL <code>sippk_db</code>. Masuk menggunakan akun
-              resmi yang terdaftar di database.
+              Mode Produksi terhubung ke <b>Supabase</b> (Auth + PostgreSQL). Masuk menggunakan akun yang terdaftar di
+              Supabase Authentication &amp; tabel <code>profiles</code>.
             </div>
           )}
         </form>
